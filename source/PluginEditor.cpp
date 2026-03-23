@@ -1,48 +1,93 @@
+#include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-PluginEditor::PluginEditor (PluginProcessor& p)
-    : AudioProcessorEditor (&p), processorRef (p)
+StepSequencerAudioProcessor::StepSequencerAudioProcessor() {}
+StepSequencerAudioProcessor::~StepSequencerAudioProcessor() {}
+
+void StepSequencerAudioProcessor::prepareToPlay (double sr, int)
 {
-    juce::ignoreUnused (processorRef);
+    sampleRate = sr;
+}
 
-    addAndMakeVisible (inspectButton);
+void StepSequencerAudioProcessor::sendLaunchpadInit(juce::MidiBuffer& midi)
+{
+    // Programmer mode ON
+    uint8 sysex[] = { 0xF0,0x00,0x20,0x29,0x02,0x18,0x0E,0x01,0xF7 };
+    midi.addEvent(juce::MidiMessage(sysex, sizeof(sysex)), 0);
+}
 
-    // this chunk of code instantiates and opens the melatonin inspector
-    inspectButton.onClick = [&] {
-        if (!inspector)
+void StepSequencerAudioProcessor::processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer& midi)
+{
+    midi.clear();
+
+    // DAW sync
+    if (auto* playHead = getPlayHead())
+    {
+        juce::AudioPlayHead::CurrentPositionInfo pos;
+        if (playHead->getCurrentPosition(pos))
         {
-            inspector = std::make_unique<melatonin::Inspector> (*this);
-            inspector->onClose = [this]() { inspector.reset(); };
-        }
+            if (pos.isPlaying)
+            {
+                double ppq = pos.ppqPosition;
+                int step = (int)(ppq * 4.0) % 64;
 
-        inspector->setVisible (true);
+                if (step != currentStep)
+                {
+                    currentStep = step;
+                    advance(midi);
+                }
+            }
+        }
+    }
+}
+
+void StepSequencerAudioProcessor::advance(juce::MidiBuffer& midi)
+{
+    for (int i = 0; i < 64; i++)
+    {
+        if (i == currentStep)
+            sendLED(i, 0, 63, 0, midi); // green
+        else if (steps[i])
+            sendLED(i, 63, 0, 0, midi); // red
+        else
+            sendLED(i, 0, 0, 0, midi);
+
+        if (i == currentStep && steps[i])
+            sendDrum(i, midi);
+    }
+}
+
+void StepSequencerAudioProcessor::sendLED(int step, uint8 r, uint8 g, uint8 b, juce::MidiBuffer& midi)
+{
+    int note = (step / 8) * 16 + (step % 8);
+
+    uint8 msg[] = {
+        0xF0,0x00,0x20,0x29,0x02,0x18,0x0B,
+        (uint8)note,
+        r, g, b,
+        0xF7
     };
 
-    // Make sure that before the constructor has finished, you've set the
-    // editor's size to whatever you need it to be.
-    setSize (400, 300);
+    midi.addEvent(juce::MidiMessage(msg, sizeof(msg)), 0);
 }
 
-PluginEditor::~PluginEditor()
+void StepSequencerAudioProcessor::sendDrum(int step, juce::MidiBuffer& midi)
 {
+    int row = step / 8;
+
+    int note = 36; // kick default
+
+    if (row == 1) note = 38; // snare
+    if (row == 2) note = 42; // hihat
+
+    midi.addEvent(juce::MidiMessage::noteOn(1, note, (uint8)100), 0);
+    midi.addEvent(juce::MidiMessage::noteOff(1, note), 120);
 }
 
-void PluginEditor::paint (juce::Graphics& g)
-{
-    // (Our component is opaque, so we must completely fill the background with a solid colour)
-    g.fillAll (getLookAndFeel().findColour (juce::ResizableWindow::backgroundColourId));
+void StepSequencerAudioProcessor::setStep(int i, bool s) { steps[i] = s; }
+bool StepSequencerAudioProcessor::getStep(int i) const { return steps[i]; }
 
-    auto area = getLocalBounds();
-    g.setColour (juce::Colours::white);
-    g.setFont (16.0f);
-    auto helloWorld = juce::String ("Hello from ") + PRODUCT_NAME_WITHOUT_VERSION + " v" VERSION + " running in " + CMAKE_BUILD_TYPE;
-    g.drawText (helloWorld, area.removeFromTop (150), juce::Justification::centred, false);
-}
-
-void PluginEditor::resized()
+juce::AudioProcessorEditor* StepSequencerAudioProcessor::createEditor()
 {
-    // layout the positions of your child components here
-    auto area = getLocalBounds();
-    area.removeFromBottom(50);
-    inspectButton.setBounds (getLocalBounds().withSizeKeepingCentre(100, 50));
+    return new StepSequencerAudioProcessorEditor (*this);
 }
