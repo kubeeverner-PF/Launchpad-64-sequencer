@@ -1,38 +1,93 @@
-#pragma once
-#include <JuceHeader.h>
+#include "PluginProcessor.h"
+#include "PluginEditor.h"
 
-class StepSequencerAudioProcessor  : public juce::AudioProcessor
+StepSequencerAudioProcessor::StepSequencerAudioProcessor() {}
+StepSequencerAudioProcessor::~StepSequencerAudioProcessor() {}
+
+void StepSequencerAudioProcessor::prepareToPlay (double sr, int)
 {
-public:
-    StepSequencerAudioProcessor();
-    ~StepSequencerAudioProcessor() override;
+    sampleRate = sr;
+}
 
-    void prepareToPlay (double, int) override;
-    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+void StepSequencerAudioProcessor::sendLaunchpadInit(juce::MidiBuffer& midi)
+{
+    // Programmer mode ON
+    uint8 sysex[] = { 0xF0,0x00,0x20,0x29,0x02,0x18,0x0E,0x01,0xF7 };
+    midi.addEvent(juce::MidiMessage(sysex, sizeof(sysex)), 0);
+}
 
-    juce::AudioProcessorEditor* createEditor() override;
-    bool hasEditor() const override { return true; }
+void StepSequencerAudioProcessor::processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer& midi)
+{
+    midi.clear();
 
-    bool acceptsMidi() const override { return true; }
-    bool producesMidi() const override { return true; }
-    bool isMidiEffect() const override { return true; }
+    // DAW sync
+    if (auto* playHead = getPlayHead())
+    {
+        juce::AudioPlayHead::CurrentPositionInfo pos;
+        if (playHead->getCurrentPosition(pos))
+        {
+            if (pos.isPlaying)
+            {
+                double ppq = pos.ppqPosition;
+                int step = (int)(ppq * 4.0) % 64;
 
-    void sendLaunchpadInit(juce::MidiBuffer&);
-    void setStep(int index, bool state);
-    bool getStep(int index) const;
+                if (step != currentStep)
+                {
+                    currentStep = step;
+                    advance(midi);
+                }
+            }
+        }
+    }
+}
 
-private:
-    bool steps[64] = { false };
-    int currentStep = 0;
+void StepSequencerAudioProcessor::advance(juce::MidiBuffer& midi)
+{
+    for (int i = 0; i < 64; i++)
+    {
+        if (i == currentStep)
+            sendLED(i, 0, 63, 0, midi); // green
+        else if (steps[i])
+            sendLED(i, 63, 0, 0, midi); // red
+        else
+            sendLED(i, 0, 0, 0, midi);
 
-    double bpm = 120.0;
-    double sampleRate = 44100.0;
-    int samplesPerStep = 0;
-    int counter = 0;
+        if (i == currentStep && steps[i])
+            sendDrum(i, midi);
+    }
+}
 
-    void advance(juce::MidiBuffer&);
-    void sendLED(int step, juce::uint8 r, juce::uint8 g, juce::uint8 b, juce::MidiBuffer&);
-    void sendDrum(int step, juce::MidiBuffer&);
+void StepSequencerAudioProcessor::sendLED(int step, uint8 r, uint8 g, uint8 b, juce::MidiBuffer& midi)
+{
+    int note = (step / 8) * 16 + (step % 8);
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StepSequencerAudioProcessor)
-};
+    uint8 msg[] = {
+        0xF0,0x00,0x20,0x29,0x02,0x18,0x0B,
+        (uint8)note,
+        r, g, b,
+        0xF7
+    };
+
+    midi.addEvent(juce::MidiMessage(msg, sizeof(msg)), 0);
+}
+
+void StepSequencerAudioProcessor::sendDrum(int step, juce::MidiBuffer& midi)
+{
+    int row = step / 8;
+
+    int note = 36; // kick default
+
+    if (row == 1) note = 38; // snare
+    if (row == 2) note = 42; // hihat
+
+    midi.addEvent(juce::MidiMessage::noteOn(1, note, (uint8)100), 0);
+    midi.addEvent(juce::MidiMessage::noteOff(1, note), 120);
+}
+
+void StepSequencerAudioProcessor::setStep(int i, bool s) { steps[i] = s; }
+bool StepSequencerAudioProcessor::getStep(int i) const { return steps[i]; }
+
+juce::AudioProcessorEditor* StepSequencerAudioProcessor::createEditor()
+{
+    return new StepSequencerAudioProcessorEditor (*this);
+}
